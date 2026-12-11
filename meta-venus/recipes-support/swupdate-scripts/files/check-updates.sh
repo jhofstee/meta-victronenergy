@@ -35,12 +35,13 @@
 
 . $(dirname $0)/functions.sh
 
+# The value is the last word: a string prints without a type, an int as "int32 1".
 get_setting() {
     dbus-send --print-reply=literal --system --type=method_call \
               --dest=com.victronenergy.settings \
               "/Settings/System/$1" \
               com.victronenergy.BusItem.GetValue |
-        awk '{ print $3 }'
+        sed 's/.* //'
 }
 
 get_machine_compat() {
@@ -103,7 +104,42 @@ swu_status() {
     fi
 }
 
+fetch_beta_feeds() {
+    beta_feeds_json=$(curl -s -f -m 30 --retry 3 "${feeds_url}beta-feeds.json") &&
+        printf '%s' "$beta_feeds_json" | jq -e 'type == "object"' >/dev/null 2>&1 && return
+    beta_feeds_json='{}'
+    return 1
+}
+
+write_beta_feeds() {
+    # Fields separated by \x1f, as read joins tabs, so drops an empty field.
+    lines=$(printf '%s' "$beta_feeds_json" | jq -r '
+            def text: . // "" | tostring | gsub("[\t\r\n]"; " ");
+            {candidate: {}} + . | to_entries[] |
+            select(.key == "candidate" or
+                   (.key | test("^beta-[a-z0-9-]+$")) and .value.closed == null) |
+            [.key, (.value | .name, .description, .link | text)] | join("\u001f")' |
+        while IFS=$'\x1f' read -r id name description link; do
+            version=$(get_swu_version "$feeds_url$id/images/$machine/$swu_base.swu")
+            [ -n "$version" ] || continue
+            printf '%s\t%s\t%s\t%s\t%s\n' "$id" "${version##* }" "$name" "$description" "$link"
+        done)
+    # One write, so that the GUI never shows half a list.
+    printf '%s\n' "$lines" >$beta_feeds_file
+}
+
+# Check whether the beta feed this GX is set to has been closed. A feed missing
+# from beta-feeds.json is also treated as closed.
+# Closed: exit 0, and print the reason, if any.
+# Open: exit non-zero.
+beta_feed_closed() {
+    printf '%s' "$beta_feeds_json" |
+        jq -e -r --arg id "$1" '(.[$id] // {closed: ""}).closed // empty | tostring'
+}
+
 status_file=/var/run/swupdate-status
+feeds_url=https://updates.victronenergy.com/feeds/venus/
+beta_feeds_file=/var/run/swupdate-beta-feeds
 
 start_log
 
@@ -269,7 +305,9 @@ else
 
         case $feed in
             0) feed=release   ;;
-            1) feed=candidate ;;
+            1) feed=candidate
+               beta_release=y
+               ;;
             2) feed=testing   ;;
             3) feed=develop   ;;
             *) echo "Invalid release type, exit."
@@ -294,8 +332,30 @@ else
 
     swu_base=${swu_name}${imgtype:+-}${imgtype}-${machine}
 
+    # On Beta release, a beta feed can be chosen instead of candidate.
+    if [ "$beta_release" = y ]; then
+        # In the background, so that it doesn't delay the update check, and without
+        # the script's output (fd 3: see start_log), so that the caller doesn't wait.
+        fetch_beta_feeds && beta_feeds_read=y
+        write_beta_feeds >/dev/null 2>&1 3>&- &
+        beta_feed=$(get_setting BetaFeed)
+        # A beta-feeds.json that can't be read changes nothing.
+        if [ -n "$beta_feed" ] && [ "$beta_feeds_read" = y ] &&
+                reason=$(beta_feed_closed "$beta_feed"); then
+            echo "Beta feed $beta_feed is closed, switching to candidate"
+            $(dirname $0)/set-swu-feed.sh candidate
+            name=$(printf '%s' "$beta_feeds_json" | jq -r --arg id "$beta_feed" '.[$id].name? // empty')
+            notification=$(printf '2\tFirmware\t%s' \
+                "${reason:-The beta feed \"${name:-$beta_feed}\" has closed. This GX is back on the regular beta.}")
+            dbus-send --system --type=method_call --dest=com.victronenergy.platform \
+                      /Notifications/Inject com.victronenergy.BusItem.SetValue variant:string:"$notification"
+            beta_feed=
+        fi
+        feed=${beta_feed:-candidate}
+    fi
+
     if [ -z "$swubase" ]; then
-        swubase=https://updates.victronenergy.com/feeds/venus/${feed}/
+        swubase=${feeds_url}${feed}/
     fi
 
     URL_BASE=${swubase}images/${machine}
