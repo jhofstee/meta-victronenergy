@@ -112,8 +112,8 @@ swu_status() {
 }
 
 fetch_beta_feeds() {
-    beta_feeds_json=$(curl -s -f -m 30 --retry 3 "${feeds_url}beta-feeds.json") &&
-        printf '%s' "$beta_feeds_json" | jq -e 'type == "object"' >/dev/null 2>&1 && return
+    beta_feeds_json=$(curl -s -f -m 30 --retry 3 "${feeds_url}feeds.json" |
+        jq -c -e '."beta-feeds" | objects' 2>/dev/null) && return
     beta_feeds_json='{}'
     return 1
 }
@@ -136,7 +136,7 @@ write_beta_feeds() {
 }
 
 # Check whether the beta feed this GX is set to has been closed. A feed missing
-# from beta-feeds.json is also treated as closed.
+# from feeds.json is also treated as closed.
 # Closed: exit 0, and print the reason, if any.
 # Open: exit non-zero.
 beta_feed_closed() {
@@ -346,7 +346,7 @@ else
         fetch_beta_feeds && beta_feeds_read=y
         write_beta_feeds >/dev/null 2>&1 3>&- &
         beta_feed=$(get_string_setting BetaFeed)
-        # A beta-feeds.json that can't be read changes nothing.
+        # A feeds.json that can't be read changes nothing.
         if [ -n "$beta_feed" ] && [ "$beta_feeds_read" = y ] &&
                 reason=$(beta_feed_closed "$beta_feed"); then
             echo "Beta feed $beta_feed is closed, switching to candidate"
