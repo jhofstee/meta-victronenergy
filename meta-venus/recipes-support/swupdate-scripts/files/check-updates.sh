@@ -346,6 +346,11 @@ else
         fetch_beta_feeds && beta_feeds_read=y
         write_beta_feeds >/dev/null 2>&1 3>&- &
         beta_feed=$(get_string_setting BetaFeed)
+        # The setting is part of the URL, so take no other feed than a beta feed.
+        if [ -n "$beta_feed" ] && ! valid_beta_feed "$beta_feed"; then
+            echo "Invalid beta feed $beta_feed, using candidate"
+            beta_feed=
+        fi
         # A feeds.json that can't be read changes nothing.
         if [ -n "$beta_feed" ] && [ "$beta_feeds_read" = y ] &&
                 reason=$(beta_feed_closed "$beta_feed"); then
