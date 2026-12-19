@@ -52,8 +52,6 @@ get_string_setting() {
 }
 
 get_machine_compat() {
-    board=$(board-compat)
-
     while read compat machine; do
         if [ "$board" = "$compat" ]; then
             echo "$machine"
@@ -96,7 +94,7 @@ get_swu_compat() {
 is_compatible() {
     hwcompat=$(get_swu_compat "$1")
 
-    if echo "$hwcompat" | grep -Fq "\"$(board-compat)\"" ; then
+    if echo "$hwcompat" | grep -Fq "\"$board\"" ; then
         return 0
     fi
 
@@ -118,13 +116,21 @@ fetch_beta_feeds() {
     return 1
 }
 
+# jq: whether the beta feed in . is for this board, $board (its board-compat).
+# A feed is for the boards in its "compatible" array, or for all of them
+# without one.
+jq_compatible='def compatible:
+    .compatible as $c | $c == null or
+        ($c | type == "array" and any(.[]; . == $board));'
+
 write_beta_feeds() {
     # Fields separated by \x1f, as read joins tabs, so drops an empty field.
-    lines=$(printf '%s' "$beta_feeds_json" | jq -r '
+    lines=$(printf '%s' "$beta_feeds_json" | jq -r --arg board "$board" "$jq_compatible"'
             def text: . // "" | tostring | gsub("[\t\r\n]"; " ");
             {candidate: {}} + . | to_entries[] |
             select(.key == "candidate" or
-                   (.key | test("^beta-[a-z0-9-]+$")) and .value.closed == null) |
+                   (.key | test("^beta-[a-z0-9-]+$")) and .value.closed == null and
+                   (.value | compatible)) |
             [.key, (.value | .name, .description, .link | text)] | join("\u001f")' |
         while IFS=$'\x1f' read -r id name description link; do
             version=$(get_swu_version "$feeds_url$id/images/$machine/$swu_base.swu")
@@ -246,6 +252,7 @@ fi
 trap unlock EXIT
 
 machine=$(cat /etc/venus/machine)
+board=$(board-compat)
 swu_name=$(cat /etc/venus/swu-name)
 swu_base=${swu_name}-${machine}
 
@@ -430,7 +437,7 @@ else
     swupdate_flags="-t 30 -r 3 -d"
 fi
 
-hw_rev="$machine:$(board-compat)"
+hw_rev="$machine:$board"
 if do_swupdate -H "$hw_rev" -v $swupdate_flags "$SWU" -e "stable,copy$altroot"; then
     echo "do_swupdate completed OK. Rebooting"
     swu_status 3 "$swu_version"
